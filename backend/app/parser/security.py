@@ -312,40 +312,49 @@ def fetch_url(url: str) -> FetchedResource:
             # Connect to the pre-validated IP, but keep the original Host header
             # and use the hostname for TLS SNI / certificate verification.
             target = parsed.copy_with(host=pinned_ip)
-            with client.stream(
-                "GET",
-                target,
-                # identity: httpx inflates gzip per chunk with no limit, so one small
-                # chunk could expand far beyond the size cap before it is counted.
-                headers={
-                    "Host": parsed.netloc.decode("ascii"),
-                    "Accept-Encoding": "identity",
-                    "Accept": FETCH_ACCEPT,
-                    "User-Agent": FETCH_USER_AGENT,
-                },
-                extensions={"sni_hostname": host},
-            ) as response:
-                if response.is_redirect:
-                    if remaining_redirects <= 0:
-                        raise SecurityError("too many HTTP redirects")
-                    remaining_redirects -= 1
-                    location = response.headers.get("location")
-                    if not location:
-                        raise SecurityError("redirect without Location header")
-                    current = str(httpx.URL(current).join(location))
-                    continue
-                if response.status_code >= 400:
-                    hint = (
-                        " — the site refuses automated downloads; open the URL in your "
-                        "browser, save the file and upload it instead"
-                        if response.status_code in (401, 403, 429)
-                        else ""
-                    )
-                    raise SecurityError(
-                        f"fetching {host!r} failed with HTTP {response.status_code}{hint}"
-                    )
-                content = _read_capped(response, deadline)
-                content_type = response.headers.get("content-type")
+            try:
+                with client.stream(
+                    "GET",
+                    target,
+                    # identity: httpx inflates gzip per chunk with no limit, so one small
+                    # chunk could expand far beyond the size cap before it is counted.
+                    headers={
+                        "Host": parsed.netloc.decode("ascii"),
+                        "Accept-Encoding": "identity",
+                        "Accept": FETCH_ACCEPT,
+                        "User-Agent": FETCH_USER_AGENT,
+                    },
+                    extensions={"sni_hostname": host},
+                ) as response:
+                    if response.is_redirect:
+                        if remaining_redirects <= 0:
+                            raise SecurityError("too many HTTP redirects")
+                        remaining_redirects -= 1
+                        location = response.headers.get("location")
+                        if not location:
+                            raise SecurityError("redirect without Location header")
+                        current = str(httpx.URL(current).join(location))
+                        continue
+                    if response.status_code >= 400:
+                        hint = (
+                            " — the site refuses automated downloads; open the URL in your "
+                            "browser, save the file and upload it instead"
+                            if response.status_code in (401, 403, 429)
+                            else ""
+                        )
+                        raise SecurityError(
+                            f"fetching {host!r} failed with HTTP {response.status_code}{hint}"
+                        )
+                    content = _read_capped(response, deadline)
+                    content_type = response.headers.get("content-type")
+            except httpx.TimeoutException as exc:
+                # A read timeout used to escape as HTTP 500 (S4, 11/2026).
+                raise SecurityError(
+                    f"fetching {host!r} timed out — the server did not answer in time; "
+                    "try again later, or download the file and upload it"
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise SecurityError(f"fetching {host!r} failed: {exc}") from exc
             logger.info(
                 "fetched remote resource",
                 extra={

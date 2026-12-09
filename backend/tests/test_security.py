@@ -226,6 +226,23 @@ def test_fetch_url_blocks_private(monkeypatch: pytest.MonkeyPatch) -> None:
         fetch_url("https://internal.example.com/x.xsd")
 
 
+def test_fetch_url_read_timeout_is_a_security_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S4: a server that stops answering gave HTTP 500 instead of a message."""
+    monkeypatch.setattr(security, "_resolve_all_addrs", lambda host: ["8.8.8.8"])
+
+    def stall(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("The read operation timed out", request=request)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        security.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(stall), **kwargs),
+    )
+    with pytest.raises(SecurityError, match="timed out"):
+        fetch_url("https://slow.example.com/a.xml")
+
+
 # --- Scheme-less URLs get https://; other schemes stay rejected --------------
 
 
